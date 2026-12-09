@@ -1,0 +1,10 @@
+[project]
+name = "fridge-security-checks"
+version = "0.1.0"
+description = "Post-deploy security checks for a FRIDGE isolated cluster"
+requires-python = ">=3.10"
+dependencies = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+# -rN: no short summary (the FRIDGE table replaces it); -p no:cacheprovider: don't write .pytest_cache
+addopts = "-rN -p no:cacheprovider"
