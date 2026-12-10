@@ -6,6 +6,7 @@ import os
 import pytest
 
 from fridgecheck.kube import Kubectl
+from fridgecheck.node import NodeShell
 from fridgecheck.probes import ProbeSet, discover
 from fridgecheck.results import FINDING, UNEXPECTED, Results
 
@@ -29,6 +30,12 @@ def pytest_addoption(parser):
     g.addoption("--harbor", default=None, metavar="HOST[:PORT]",
                 help="the registry the isolated cluster may still reach after the lockdown (port default 443); "
                      "with --expect-lockdown, checked as reachable from each node")
+    g.addoption("--node-checks", action="store_true",
+                help="also check each node's storage, using a privileged pod per node with the node's root filesystem "
+                     "mounted read-only (in a temporary privileged namespace)")
+    g.addoption("--expect-node-encryption", action="store_true",
+                help="with --node-checks: the nodes keep k3s state on encrypted disks (e.g. LUKS on /var/lib/rancher), "
+                     "with secrets encryption on and no stored unlock key. Without it, gaps are findings")
     g.addoption("--api-url", default=None,
                 help="FRIDGE API base URL. Default: port-forward to deploy/fridge-api-server. "
                      "Credentials from FRIDGE_API_USER and FRIDGE_API_PASSWORD; API checks are skipped without them")
@@ -47,11 +54,14 @@ def opts(pytestconfig):
         "job_ns": o.job_namespace,
         "open_ns": "fridge-security-check-open",
         "host_ns": "fridge-security-check-host",
+        "node_ns": "fridge-security-check-node",
         "probe_image": o.probe_image,
         "keep": o.keep,
         "default_deny": o.default_deny,
         "expect_lockdown": o.expect_lockdown,
         "harbor": o.harbor,
+        "node_checks": o.node_checks,
+        "expect_node_encryption": o.expect_node_encryption,
         "api_url": o.api_url,
     }
 
@@ -89,6 +99,22 @@ def probes(kube, opts, cluster):
         pytest.fail(f"could not start the probe pods: {e}")
     yield p
     p.stop()
+
+
+@pytest.fixture(scope="session")
+def nodes(kube, opts, cluster):
+    if not opts["node_checks"]:
+        pytest.skip("node storage checks only with --node-checks")
+    if opts["k8s_env"] == "aks":
+        pytest.skip("node storage checks don't apply to AKS (node disks are managed and encrypted by Azure)")
+    n = NodeShell(kube, opts["probe_image"], opts["node_ns"], list(cluster.node_ips), opts["keep"])
+    try:
+        n.start()
+    except Exception as e:
+        n.stop()
+        pytest.fail(f"could not start the node pods: {e}")
+    yield n
+    n.stop()
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):

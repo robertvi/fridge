@@ -8,7 +8,10 @@ It is safe to run on a live cluster. It creates a few unprivileged probe pods (i
 namespace, `fridge-security-check-open`) and deletes them at the end. With `--expect-lockdown` it also runs one
 host-network probe per node, in a second temporary namespace (`fridge-security-check-host`, Pod Security level
 `privileged`, because restricted and baseline refuse `hostNetwork`). These probes still run as non-root with no
-capabilities. Admission checks are server-side dry runs. It never
+capabilities. With `--node-checks` it also runs one privileged pod per node, in a third temporary namespace
+(`fridge-security-check-node`), with the node's root filesystem mounted read-only. These pods only read mount, block
+device and k3s settings, and never print file contents. They're opt-in because a privileged pod is a bigger step on a
+live TRE. Admission checks are server-side dry runs. It never
 changes a policy, and it never prints secret values. The API checks upload one small file to `ingress` and delete it.
 
 ## Requirements
@@ -34,7 +37,9 @@ from any directory. If you call pytest yourself, name the folder (`pytest . --k8
 Options (`run_checks.py --help`, under "FRIDGE security checks"): `--kubeconfig FILE`, `--context`, `--k8s-env k3s|dawn|zenith|aks`,
 `--probe-image`, `--keep` (leave the probe pods running), `--default-deny` (a clusterwide Cilium default deny is applied),
 `--expect-lockdown` (the hosting admins' network lockdown is done), `--harbor HOST[:PORT]` (the registry the nodes may
-still reach after the lockdown), `--api-url`, `--results-json FILE`.
+still reach after the lockdown), `--node-checks` (check each node's storage), `--expect-node-encryption` (with
+`--node-checks`: the nodes keep k3s state on encrypted disks, e.g. LUKS on Condenser), `--api-url`,
+`--results-json FILE`.
 
 Note for plain pytest: pytest scans the command line before it loads this folder's `conftest.py`, where these options
 are defined. If no test path is given and a file option's separate value is an existing file outside this folder
@@ -80,6 +85,8 @@ A network BLOCK means no TCP connection: either dropped by policy or nothing lis
 | `test_rbac.py` | rbac | The job pods' service accounts can't read Secrets, list or create pods, or create workflows |
 | `test_policy_coverage.py` | coverage | Every pod in the FRIDGE namespaces has a Cilium endpoint and policy enforcement both ways; other namespaces with gaps are findings |
 | `test_api.py` | api | FRIDGE API: no or wrong credentials rejected, ingress write-only, no direct writes to egress |
+| `test_storage.py` | storage | Every PVC in the FRIDGE namespaces is on an encrypted storage class (Longhorn `encrypted`, an Azure disk encryption set). On the k3s target, local-path is a finding |
+| | node-storage | With `--node-checks`. On each node: `/var/lib/rancher`, `/etc/rancher` and the etcd directory on a dm-crypt device; swap off or encrypted; no unlock key in `/etc/crypttab`; k3s secrets encryption on. With `--expect-node-encryption` these fail, otherwise they're findings. `/var/lib/kubelet` (emptyDir scratch) and `/var/log/pods` on unencrypted disk are always findings |
 | `test_info.py` | info | Kubernetes and Cilium versions, host firewall, audit mode, clusterwide policies |
 
 Tested so far only on a single-node k3s isolated cluster. Expectations for AKS, Dawn and Zenith follow the policies in

@@ -9,9 +9,8 @@ import json
 
 import pytest
 
+from fridgecheck.fridge import FRIDGE_NAMESPACES as MUST_ENFORCE
 from fridgecheck.results import assert_none_unexpected
-
-MUST_ENFORCE = ("argo-workflows", "seaweedfs", "fridge-api", "argo-server")
 
 # Known, accepted gaps in the FRIDGE namespaces: (namespace, pod name prefix) -> (enforcement seen, explanation).
 # Reported as FINDING while they match; if the policy is fixed (enforcement "both") the row turns ok by itself.
