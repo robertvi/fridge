@@ -192,6 +192,12 @@ class ProbeSet:
                 }
             )
         self.kube.apply(namespaces)
+        # Pods can't be admitted until the controller has made the new namespace's default service account
+        # (it can lag by many seconds on a busy or just-booted cluster).
+        for ns in self._owned_namespaces():
+            has_sa = lambda ns=ns: self.kube.run("-n", ns, "get", "sa", "default", check=False).returncode == 0  # noqa: E731
+            if not wait_until(has_sa, timeout=60, interval=1):
+                raise RuntimeError(f"namespace {ns} still has no default service account after 60s")
         ddp = {"ddp-job": "security-check"}
         pods = [
             pod_manifest("probe", self.job_ns, self.image, service_account="argo-workflow"),

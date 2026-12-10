@@ -53,6 +53,16 @@ def _endpoints(kube):
     return eps
 
 
+def _running_pods(kube, namespaces) -> set[tuple[str, str]]:
+    """Running pods on the pod network (hostNetwork pods have no Cilium endpoint of their own)."""
+    out = set()
+    for ns in namespaces:
+        for pod in kube.json("get", "pods", "-n", ns, "--field-selector=status.phase=Running")["items"]:
+            if not pod["spec"].get("hostNetwork"):
+                out.add((ns, pod["metadata"]["name"]))
+    return out
+
+
 def test_policy_enforcement(kube, results, opts):
     g = "coverage"
     eps = _endpoints(kube)
@@ -74,6 +84,11 @@ def test_policy_enforcement(kube, results, opts):
                 results.check(f"C{n}", g, f"{ns}/{pod} policy enforcement", "both", enf)
         elif enf != "both":
             unenforced_ns.setdefault(ns, []).append(f"{pod}={enf}")
+    # A running pod the agents don't list isn't under policy at all (or Cilium hasn't caught up, e.g. just after a boot)
+    listed = {(ns, pod) for ns, pod, _ in eps}
+    for ns, pod in sorted(_running_pods(kube, must) - listed):
+        n += 1
+        results.check(f"C{n}", g, f"{ns}/{pod} has a Cilium endpoint", "yes", "no")
     for ns, pods in sorted(unenforced_ns.items()):
         n += 1
         results.check(f"C{n}", g, f"namespace {ns}: {len(pods)} pod(s) not fully enforced",

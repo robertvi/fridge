@@ -75,7 +75,7 @@ def api(kube, opts):
         )
         base = f"https://127.0.0.1:{port}"
     a = Api(base, user, password)
-    if not wait_until(lambda: a.code("GET", "/healthz", auth=False) == 200, timeout=20):
+    if not wait_until(lambda: a.code("GET", "/healthz", auth=False) == 200, timeout=60):
         if pf:
             pf.terminate()
         pytest.fail(f"FRIDGE API not reachable at {base}")

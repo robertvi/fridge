@@ -25,13 +25,22 @@ changes a policy, and it never prints secret values. The API checks upload one s
 cd tests/security
 python3 -m venv .venv && .venv/bin/pip install -q pytest
 export FRIDGE_API_USER=... FRIDGE_API_PASSWORD=...   # optional: the API checks are skipped without them
-.venv/bin/pytest --k8s-env k3s
+.venv/bin/python run_checks.py --k8s-env k3s
 ```
 
-Options (`pytest --help`, under "FRIDGE security checks"): `--kubeconfig`, `--context`, `--k8s-env k3s|dawn|zenith|aks`,
+`run_checks.py` is plain pytest with this folder added to the command line, so it takes the same options and works
+from any directory. If you call pytest yourself, name the folder (`pytest . --k8s-env k3s`): see the note below.
+
+Options (`run_checks.py --help`, under "FRIDGE security checks"): `--kubeconfig FILE`, `--context`, `--k8s-env k3s|dawn|zenith|aks`,
 `--probe-image`, `--keep` (leave the probe pods running), `--default-deny` (a clusterwide Cilium default deny is applied),
 `--expect-lockdown` (the hosting admins' network lockdown is done), `--harbor HOST[:PORT]` (the registry the nodes may
 still reach after the lockdown), `--api-url`, `--results-json FILE`.
+
+Note for plain pytest: pytest scans the command line before it loads this folder's `conftest.py`, where these options
+are defined. If no test path is given and a file option's separate value is an existing file outside this folder
+(`--results-json /tmp/old.json`, `--kubeconfig ~/.kube/config`), pytest takes that file as the tests to run. It then
+never loads the FRIDGE options and rejects them all ("unrecognized arguments"). Naming the folder or a test file avoids
+it, and so does `--option=value`. `run_checks.py` always names the folder.
 
 ## When to run it
 
@@ -43,7 +52,7 @@ still reach after the lockdown), `--api-url`, `--results-json FILE`.
    from the lockdown itself. After the lockdown the cluster can only pull through the registry, so pass a mirrored
    `--probe-image` (best to use the same one for both runs).
 
-Run a single group with pytest's own selection, e.g. `pytest test_network.py -k nodes`.
+Run a single group with pytest's own selection, e.g. `run_checks.py test_network.py -k nodes`.
 
 ## Reading the results
 
@@ -69,7 +78,7 @@ A network BLOCK means no TCP connection: either dropped by policy or nothing lis
 | | network-host | With `--expect-lockdown` only. From each node's own network: internet by IP and direct DNS blocked; the registry (`--harbor`) reachable; external names resolving through the node's resolver are a finding (DNS as an exfiltration channel) |
 | `test_admission.py` | admission | Restricted Pod Security Standard enforced in the job namespace: privileged, root, hostNetwork, hostPath, added capabilities and missing securityContext rejected |
 | `test_rbac.py` | rbac | The job pods' service accounts can't read Secrets, list or create pods, or create workflows |
-| `test_policy_coverage.py` | coverage | Every pod in the FRIDGE namespaces has Cilium policy enforcement both ways; other namespaces with gaps are findings |
+| `test_policy_coverage.py` | coverage | Every pod in the FRIDGE namespaces has a Cilium endpoint and policy enforcement both ways; other namespaces with gaps are findings |
 | `test_api.py` | api | FRIDGE API: no or wrong credentials rejected, ingress write-only, no direct writes to egress |
 | `test_info.py` | info | Kubernetes and Cilium versions, host firewall, audit mode, clusterwide policies |
 
