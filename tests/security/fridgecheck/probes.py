@@ -117,7 +117,22 @@ class ProbeSet:
         )
         self.ips: dict[str, str] = {}
 
+    def _terminating(self) -> list[str]:
+        """The previous run's probe pods and open namespace that are still being deleted."""
+        pods = self.kube.out(
+            "-n", self.job_ns, "get", "pod", "-l", f"{LABEL_KEY}={LABEL_VALUE}",
+            "-o", "jsonpath={.items[?(@.metadata.deletionTimestamp)].metadata.name}",
+        ).split()
+        ns_phase = self.kube.out(
+            "get", "ns", self.open_ns, "--ignore-not-found", "-o", "jsonpath={.status.phase}"
+        ).strip()
+        return [f"pod/{p}" for p in pods] + ([f"ns/{self.open_ns}"] if ns_phase == "Terminating" else [])
+
     def start(self, timeout: int = 180):
+        # stop() deletes without waiting, so a run started straight after another can find the
+        # last run's pods and namespace still terminating; applying onto them would fail.
+        if not wait_until(lambda: not self._terminating(), timeout=timeout, interval=2):
+            raise RuntimeError(f"previous run's probes still terminating: {', '.join(self._terminating())}")
         self.kube.apply(
             {
                 "apiVersion": "v1",
