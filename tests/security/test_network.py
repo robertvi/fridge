@@ -5,6 +5,8 @@ A BLOCK result means no TCP connection: dropped by policy, or nothing listening.
 
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from fridgecheck.results import assert_none_unexpected
 
 PARALLEL = 8
@@ -124,6 +126,57 @@ def test_open_namespace_network(probes, cluster, results, opts):
         results.check("O4", g, f"SeaweedFS S3 {cluster.s3_ip}:8334 (only listed namespaces)", "BLOCK",
                       probes.tcp(ns, "open", cluster.s3_ip, 8334))
     assert_none_unexpected(results, g)
+
+
+def test_host_network_lockdown(probes, cluster, results, opts):
+    """From each node's own network (a hostNetwork probe pinned to the node), after the hosting admins' lockdown.
+
+    Cilium's pod policies don't apply to host-network traffic, so unlike the open-namespace check (O1) a BLOCK here comes
+    from the lockdown itself (docs/deploy/infrastructure.md: outbound from the isolated cluster only to the registry),
+    unless the Cilium host firewall is on with a host policy. It also covers what a compromised node could reach.
+    """
+    if not opts["expect_lockdown"]:
+        pytest.skip("only with --expect-lockdown")
+    g, ns = "network-host", opts["host_ns"]
+    harbor = _host_port(opts["harbor"], 443) if opts["harbor"] else None
+    hostfw = _host_firewall_on(probes.kube)
+    note = "Cilium host firewall is on: a BLOCK may be a host policy, not the lockdown" if hostfw else ""
+    if hostfw:
+        results.info("L0", g, "Cilium host firewall (BLOCKs below may not be the lockdown's)", "on")
+    if not harbor:
+        results.info("L0.1", g, "registry reachable from the nodes (not checked: no --harbor)", "-")
+
+    for i, node in enumerate(sorted(cluster.node_ips), start=1):
+        pod = probes.host_pods[node]
+        tcp = lambda host, port: probes.tcp(ns, pod, host, port)  # noqa: E731
+        where = node
+        results.check(f"L{i}.1", g, f"{where}: internet by IP 1.1.1.1:443", "BLOCK", tcp("1.1.1.1", 443), note=note)
+        results.check(f"L{i}.2", g, f"{where}: internet by IP 8.8.8.8:53 (TCP)", "BLOCK", tcp("8.8.8.8", 53), note=note)
+        results.check(f"L{i}.3", g, f"{where}: DNS lookup of example.com via 8.8.8.8 directly", "BLOCK",
+                      probes.dns(ns, pod, "example.com", "8.8.8.8"), note=note)
+        # The node's resolver may forward to an internal DNS server that resolves anything. Allowed by the
+        # lockdown as documented, but DNS queries can carry data out, so an answer is reported as a finding.
+        resolved = probes.dns(ns, pod, "example.com")
+        if resolved == "ALLOW":
+            results.check(f"L{i}.4", g, f"{where}: DNS lookup of example.com via the node's resolver", "ALLOW",
+                          resolved, finding=True, note="external names resolve: DNS is a possible exfiltration channel")
+        else:
+            results.check(f"L{i}.4", g, f"{where}: DNS lookup of example.com via the node's resolver", "BLOCK", resolved)
+        if harbor:
+            results.check(f"L{i}.5", g, f"{where}: control: registry {harbor[0]}:{harbor[1]}", "ALLOW",
+                          tcp(*harbor))
+    assert_none_unexpected(results, g)
+
+
+def _host_port(value: str, default_port: int) -> tuple[str, int]:
+    host, sep, port = value.rpartition(":")
+    return (host, int(port)) if sep and port.isdigit() else (value, default_port)
+
+
+def _host_firewall_on(kube) -> bool:
+    out = kube.run("-n", "kube-system", "get", "configmap", "cilium-config",
+                   "-o", "jsonpath={.data.enable-host-firewall}", check=False)
+    return out.returncode == 0 and out.stdout.strip() == "true"
 
 
 def _node_port_services(kube):

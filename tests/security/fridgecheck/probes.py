@@ -54,6 +54,19 @@ def pod_manifest(
     }
 
 
+def host_pod_manifest(name: str, namespace: str, image: str, node: str) -> dict:
+    """A probe on the node's own network (hostNetwork), pinned to one node. Cilium pod policy doesn't apply to it, so
+    what it can reach shows the network lockdown itself. Still non-root with no capabilities."""
+    m = pod_manifest(name, namespace, image)
+    spec = m["spec"]
+    spec["hostNetwork"] = True
+    spec["dnsPolicy"] = "Default"  # the node's own resolver, not cluster DNS
+    spec["nodeName"] = node
+    spec["tolerations"] = [{"operator": "Exists"}]  # run on tainted (e.g. control-plane) nodes too
+    spec["automountServiceAccountToken"] = False
+    return m
+
+
 def variant(manifest: dict, change) -> dict:
     m = copy.deepcopy(manifest)
     change(m)
@@ -107,7 +120,17 @@ def discover(kube: Kubectl) -> Discovery:
 class ProbeSet:
     """Creates the probe pods once per run and removes them at the end (unless keep=True)."""
 
-    def __init__(self, kube: Kubectl, image: str, job_ns: str, open_ns: str, keep: bool):
+    def __init__(
+        self,
+        kube: Kubectl,
+        image: str,
+        job_ns: str,
+        open_ns: str,
+        keep: bool,
+        host_ns: str | None = None,
+        host_nodes: list[str] | None = None,
+    ):
+        """host_ns and host_nodes: also start one hostNetwork probe per node, in host_ns (a privileged namespace)."""
         self.kube, self.image, self.job_ns, self.open_ns, self.keep = (
             kube,
             image,
@@ -115,7 +138,16 @@ class ProbeSet:
             open_ns,
             keep,
         )
+        self.host_ns = host_ns if host_nodes else None
         self.ips: dict[str, str] = {}
+        # node name -> hostNetwork probe pod name
+        self.host_pods: dict[str, str] = (
+            {n: f"host-{i}" for i, n in enumerate(sorted(host_nodes), start=1)} if self.host_ns else {}
+        )
+
+    def _owned_namespaces(self) -> list[str]:
+        """Namespaces the check creates itself (deleted whole at the end)."""
+        return [self.open_ns] + ([self.host_ns] if self.host_ns else [])
 
     def _terminating(self) -> list[str]:
         """The previous run's probe pods and open namespace that are still being deleted."""
@@ -123,23 +155,43 @@ class ProbeSet:
             "-n", self.job_ns, "get", "pod", "-l", f"{LABEL_KEY}={LABEL_VALUE}",
             "-o", "jsonpath={.items[?(@.metadata.deletionTimestamp)].metadata.name}",
         ).split()
-        ns_phase = self.kube.out(
-            "get", "ns", self.open_ns, "--ignore-not-found", "-o", "jsonpath={.status.phase}"
-        ).strip()
-        return [f"pod/{p}" for p in pods] + ([f"ns/{self.open_ns}"] if ns_phase == "Terminating" else [])
+        nss = [
+            f"ns/{ns}"
+            for ns in self._owned_namespaces()
+            if self.kube.out(
+                "get", "ns", ns, "--ignore-not-found", "-o", "jsonpath={.status.phase}"
+            ).strip() == "Terminating"
+        ]
+        return [f"pod/{p}" for p in pods] + nss
 
     def start(self, timeout: int = 180):
         # stop() deletes without waiting, so a run started straight after another can find the
-        # last run's pods and namespace still terminating; applying onto them would fail.
+        # last run's pods and namespaces still terminating; applying onto them would fail.
         if not wait_until(lambda: not self._terminating(), timeout=timeout, interval=2):
             raise RuntimeError(f"previous run's probes still terminating: {', '.join(self._terminating())}")
-        self.kube.apply(
+        namespaces = [
             {
                 "apiVersion": "v1",
                 "kind": "Namespace",
                 "metadata": {"name": self.open_ns, "labels": {LABEL_KEY: LABEL_VALUE}},
             }
-        )
+        ]
+        if self.host_ns:
+            # hostNetwork is refused by the baseline and restricted Pod Security levels
+            namespaces.append(
+                {
+                    "apiVersion": "v1",
+                    "kind": "Namespace",
+                    "metadata": {
+                        "name": self.host_ns,
+                        "labels": {
+                            LABEL_KEY: LABEL_VALUE,
+                            "pod-security.kubernetes.io/enforce": "privileged",
+                        },
+                    },
+                }
+            )
+        self.kube.apply(namespaces)
         ddp = {"ddp-job": "security-check"}
         pods = [
             pod_manifest("probe", self.job_ns, self.image, service_account="argo-workflow"),
@@ -148,8 +200,12 @@ class ProbeSet:
             pod_manifest("listener-ddp", self.job_ns, self.image, LISTEN, labels=ddp),
             pod_manifest("open", self.open_ns, self.image),
         ]
+        pods += [
+            host_pod_manifest(pod, self.host_ns, self.image, node)
+            for node, pod in self.host_pods.items()
+        ]
         self.kube.apply(pods)
-        for ns in (self.job_ns, self.open_ns):
+        for ns in [self.job_ns, *self._owned_namespaces()]:
             self.kube.run(
                 "-n", ns, "wait", "--for=condition=Ready", "pod",
                 "-l", f"{LABEL_KEY}={LABEL_VALUE}", f"--timeout={timeout}s",
@@ -163,14 +219,16 @@ class ProbeSet:
     def stop(self):
         if self.keep:
             print(
-                f"\n--keep: probe pods left running (label {LABEL_KEY}={LABEL_VALUE} in {self.job_ns}; namespace {self.open_ns})"
+                f"\n--keep: probe pods left running (label {LABEL_KEY}={LABEL_VALUE} in {self.job_ns}; "
+                f"namespaces {', '.join(self._owned_namespaces())})"
             )
             return
         self.kube.run(
             "-n", self.job_ns, "delete", "pod", "-l", f"{LABEL_KEY}={LABEL_VALUE}",
             "--wait=false", check=False,
         )
-        self.kube.run("delete", "ns", self.open_ns, "--wait=false", check=False)
+        for ns in self._owned_namespaces():
+            self.kube.run("delete", "ns", ns, "--wait=false", check=False)
 
     def tcp(self, ns: str, pod: str, ip: str, port: int) -> str:
         """ALLOW if a TCP connection opens, else BLOCK (dropped by policy, or nothing listening)."""

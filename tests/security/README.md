@@ -5,7 +5,10 @@ they need, Pod Security admission and RBAC are in place, every FRIDGE namespace 
 API enforces its bucket rules. Run it after `pulumi up`, after upgrades and after policy changes.
 
 It is safe to run on a live cluster. It creates a few unprivileged probe pods (in the job namespace and in a temporary
-namespace, `fridge-security-check-open`) and deletes them at the end. Admission checks are server-side dry runs. It never
+namespace, `fridge-security-check-open`) and deletes them at the end. With `--expect-lockdown` it also runs one
+host-network probe per node, in a second temporary namespace (`fridge-security-check-host`, Pod Security level
+`privileged`, because restricted and baseline refuse `hostNetwork`). These probes still run as non-root with no
+capabilities. Admission checks are server-side dry runs. It never
 changes a policy, and it never prints secret values. The API checks upload one small file to `ingress` and delete it.
 
 ## Requirements
@@ -27,7 +30,18 @@ export FRIDGE_API_USER=... FRIDGE_API_PASSWORD=...   # optional: the API checks 
 
 Options (`pytest --help`, under "FRIDGE security checks"): `--kubeconfig`, `--context`, `--k8s-env k3s|dawn|zenith|aks`,
 `--probe-image`, `--keep` (leave the probe pods running), `--default-deny` (a clusterwide Cilium default deny is applied),
-`--expect-lockdown` (the hosting admins' network lockdown is done), `--api-url`, `--results-json FILE`.
+`--expect-lockdown` (the hosting admins' network lockdown is done), `--harbor HOST[:PORT]` (the registry the nodes may
+still reach after the lockdown), `--api-url`, `--results-json FILE`.
+
+## When to run it
+
+1. After the TRE admins deploy FRIDGE, before the lockdown: without `--expect-lockdown`. This checks FRIDGE's own
+   controls. Internet access from the open namespace (O1) is reported as a finding, because the cluster isn't isolated
+   yet.
+2. After the hosting admins' lockdown: with `--expect-lockdown --harbor <registry>`. This adds the `network-host` group,
+   which checks the lockdown from each node's own network. Cilium's pod policies don't apply there, so a BLOCK comes
+   from the lockdown itself. After the lockdown the cluster can only pull through the registry, so pass a mirrored
+   `--probe-image` (best to use the same one for both runs).
 
 Run a single group with pytest's own selection, e.g. `pytest test_network.py -k nodes`.
 
@@ -52,6 +66,7 @@ A network BLOCK means no TCP connection: either dropped by policy or nothing lis
 | | network-nodes | Every node's host services (ssh, kubelet, Hubble, etcd on servers) and every NodePort blocked from a job pod; the API server port allowed on k3s server nodes (fridge#351) |
 | | network-services | Every TCP Service in the cluster from a job pod: only the API server, cluster DNS and SeaweedFS S3 connect |
 | | network-open | From a namespace with no FRIDGE policy: internet (blocked only with a default deny or the network lockdown), into the job namespace, S3 |
+| | network-host | With `--expect-lockdown` only. From each node's own network: internet by IP and direct DNS blocked; the registry (`--harbor`) reachable; external names resolving through the node's resolver are a finding (DNS as an exfiltration channel) |
 | `test_admission.py` | admission | Restricted Pod Security Standard enforced in the job namespace: privileged, root, hostNetwork, hostPath, added capabilities and missing securityContext rejected |
 | `test_rbac.py` | rbac | The job pods' service accounts can't read Secrets, list or create pods, or create workflows |
 | `test_policy_coverage.py` | coverage | Every pod in the FRIDGE namespaces has Cilium policy enforcement both ways; other namespaces with gaps are findings |

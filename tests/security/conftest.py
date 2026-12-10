@@ -24,7 +24,11 @@ def pytest_addoption(parser):
     g.addoption("--default-deny", action="store_true",
                 help="a clusterwide Cilium default deny is applied: expect namespaces with no policy to be denied too")
     g.addoption("--expect-lockdown", action="store_true",
-                help="the hosting admins' network lockdown is done: expect no internet even without Cilium policy")
+                help="the hosting admins' network lockdown is done: expect no internet even without Cilium policy, "
+                     "and check it from each node's own network (hostNetwork probes in a privileged namespace)")
+    g.addoption("--harbor", default=None, metavar="HOST[:PORT]",
+                help="the registry the isolated cluster may still reach after the lockdown (port default 443); "
+                     "with --expect-lockdown, checked as reachable from each node")
     g.addoption("--api-url", default=None,
                 help="FRIDGE API base URL. Default: port-forward to deploy/fridge-api-server. "
                      "Credentials from FRIDGE_API_USER and FRIDGE_API_PASSWORD; API checks are skipped without them")
@@ -42,10 +46,12 @@ def opts(pytestconfig):
         "k8s_env": o.k8s_env,
         "job_ns": o.job_namespace,
         "open_ns": "fridge-security-check-open",
+        "host_ns": "fridge-security-check-host",
         "probe_image": o.probe_image,
         "keep": o.keep,
         "default_deny": o.default_deny,
         "expect_lockdown": o.expect_lockdown,
+        "harbor": o.harbor,
         "api_url": o.api_url,
     }
 
@@ -70,8 +76,12 @@ def cluster(kube):
 
 
 @pytest.fixture(scope="session")
-def probes(kube, opts):
-    p = ProbeSet(kube, opts["probe_image"], opts["job_ns"], opts["open_ns"], opts["keep"])
+def probes(kube, opts, cluster):
+    p = ProbeSet(
+        kube, opts["probe_image"], opts["job_ns"], opts["open_ns"], opts["keep"],
+        host_ns=opts["host_ns"],
+        host_nodes=list(cluster.node_ips) if opts["expect_lockdown"] else None,
+    )
     try:
         p.start()
     except Exception as e:

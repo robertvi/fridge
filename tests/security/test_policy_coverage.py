@@ -62,8 +62,8 @@ def test_policy_enforcement(kube, results, opts):
     unenforced_ns = {}
     n = 0
     for ns, pod, enf in sorted(eps):
-        if ns == opts["open_ns"]:
-            continue  # our own probe namespace, deliberately without policy
+        if ns in (opts["open_ns"], opts["host_ns"]):
+            continue  # our own probe namespaces, deliberately without policy
         if ns in must:
             n += 1
             gap = _known_gap(ns, pod)
